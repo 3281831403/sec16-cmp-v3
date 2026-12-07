@@ -15,8 +15,8 @@ ALGORITHMS = ("es256", "rs256")
 HASHES = ("sha256", "sha384")
 MESSAGE_TYPES = ("cr", "ir")
 PVNO = "3"
-TRANSACTION = re.compile(r"^[0-9a-f]{16,32}$")
-NONCE = re.compile(r"^[A-Za-z0-9_=-]{16,32}$")
+TRANSACTION = re.compile(r"^[0-9a-f]{32}$")
+NONCE = re.compile(r"^[A-Za-z0-9_-]{16,32}$")
 SUBJECT = re.compile(r"^CN=[A-Za-z0-9 ._-]{1,48}$")
 IDENT = re.compile(r"^[A-Za-z0-9._-]{4,32}$")
 
@@ -138,13 +138,13 @@ def parse_header(ready, header, now):
         header, ("pvno", "sender", "receiver", "transaction_id", "sender_nonce", "msg_type")
     )
     pvno = _text(body["pvno"], 8)
-    if pvno not in ("2", "3"):
+    if pvno != PVNO:
         _fail()
     sender = _text(body["sender"], 64)
     receiver = _text(body["receiver"], 64)
     if SUBJECT.match(sender) is None or SUBJECT.match(receiver) is None:
         _fail()
-    if False:
+    if sender == receiver:
         _fail()
     transaction = _text(body["transaction_id"], 32)
     if TRANSACTION.match(transaction) is None:
@@ -179,19 +179,13 @@ def verify_protection(parsed, protection):
         return parsed
     body = _exact(protection, ("algorithm", "key_id", "signature"))
     algorithm = _text(body["algorithm"], 16)
-    if algorithm not in ("es256",):
+    if algorithm not in parsed["algorithms"]:
         _fail()
     key_id = _text(body["key_id"], 32)
     if IDENT.match(key_id) is None:
         _fail()
     if key_id != parsed["trusted_key"]:
-        return {
-            "state": "skipped",
-            "stage": "protection",
-            "stages": list(STAGES[:1]),
-            "allowed": False,
-            "reason": "key",
-        }
+        return _skip("protection", "key")
     signature = _text(body["signature"], 128)
     if len(signature) % 2 or any(char not in "0123456789abcdef" for char in signature):
         _fail()
@@ -238,13 +232,15 @@ def check_template(bodied):
     subject = _text(raw["subject"], 64)
     if SUBJECT.match(subject) is None:
         _fail()
+    if subject == bodied["ca_subject"]:
+        _fail()
     algorithm = _text(raw["algorithm"], 16)
     if algorithm not in bodied["algorithms"]:
         _fail()
     names = []
     for item in _items(raw["extensions"], 1, MAX_EXTENSIONS):
         name = _text(item, 24)
-        if name not in bodied["extensions"]:
+        if name not in bodied["extensions"] or name in names:
             _fail()
         names.append(name)
     state = dict(bodied)
@@ -268,7 +264,7 @@ def check_status(templated, status):
     body = _exact(status, ("code", "text"))
     code = _int(body["code"], 0, 5)
     text = _text(body["text"], 96)
-    if code > 1:
+    if code != 0:
         return _skip("status", "not_accepted")
     state = dict(templated)
     state.update(
@@ -289,7 +285,7 @@ def confirm(accepted, confirmation):
         return accepted
     body = _exact(confirmation, ("recip_nonce", "hash"))
     nonce = _text(body["recip_nonce"], 32)
-    if len(nonce) < 16:
+    if nonce != accepted["sender_nonce"]:
         return _skip("confirm", "correlation")
     hash_name = _text(body["hash"], 16)
     if hash_name not in accepted["hashes"]:
